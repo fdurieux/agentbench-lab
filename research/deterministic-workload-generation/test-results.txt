@@ -1,0 +1,10 @@
+test_baseline (test_workload.WorkloadTests.test_baseline) ... ok
+test_mutations (test_workload.WorkloadTests.test_mutations) ... ok
+test_reproducibility (test_workload.WorkloadTests.test_reproducibility) ... ok
+test_schema_oracles (test_workload.WorkloadTests.test_schema_oracles) ... ok
+test_split (test_workload.WorkloadTests.test_split) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.542s
+
+OK

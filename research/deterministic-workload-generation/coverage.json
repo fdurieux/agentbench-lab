@@ -1,0 +1,142 @@
+{
+  "cases": 5472,
+  "splits": {
+    "holdout": 2736,
+    "visible": 2736
+  },
+  "difficulty": {
+    "visible": {
+      "hard": 1632,
+      "medium": 1083,
+      "easy": 21
+    },
+    "holdout": {
+      "medium": 1083,
+      "hard": 1632,
+      "easy": 21
+    }
+  },
+  "mutants": {
+    "one_cent_rejected": {
+      "baseline": 0,
+      "visible": 114,
+      "holdout": 114
+    },
+    "allow_empty_balance": {
+      "baseline": 0,
+      "visible": 114,
+      "holdout": 114
+    },
+    "negative_notice_allowed": {
+      "baseline": 0,
+      "visible": 48,
+      "holdout": 48
+    },
+    "only_check_month_length": {
+      "baseline": 0,
+      "visible": 24,
+      "holdout": 24
+    },
+    "ignore_unpadded_date": {
+      "baseline": 0,
+      "visible": 24,
+      "holdout": 24
+    },
+    "notice_13": {
+      "baseline": 1,
+      "visible": 24,
+      "holdout": 24
+    },
+    "notice_15": {
+      "baseline": 4,
+      "visible": 24,
+      "holdout": 24
+    },
+    "zero_allowed": {
+      "baseline": 1,
+      "visible": 114,
+      "holdout": 114
+    },
+    "full_rejected": {
+      "baseline": 1,
+      "visible": 114,
+      "holdout": 114
+    },
+    "overpayment_allowed": {
+      "baseline": 1,
+      "visible": 228,
+      "holdout": 228
+    },
+    "negative_allowed": {
+      "baseline": 1,
+      "visible": 228,
+      "holdout": 228
+    },
+    "ignore_status": {
+      "baseline": 2,
+      "visible": 1824,
+      "holdout": 1824
+    },
+    "closed_only": {
+      "baseline": 1,
+      "visible": 912,
+      "holdout": 912
+    },
+    "no_weekend": {
+      "baseline": 2,
+      "visible": 60,
+      "holdout": 56
+    },
+    "saturday_one_day": {
+      "baseline": 1,
+      "visible": 28,
+      "holdout": 28
+    },
+    "sunday_two_days": {
+      "baseline": 1,
+      "visible": 32,
+      "holdout": 28
+    },
+    "compact_date": {
+      "baseline": 1,
+      "visible": 24,
+      "holdout": 24
+    },
+    "ignore_bad_request": {
+      "baseline": 0,
+      "visible": 24,
+      "holdout": 24
+    },
+    "roll_before_notice": {
+      "baseline": 1,
+      "visible": 16,
+      "holdout": 8
+    },
+    "business_days": {
+      "baseline": 4,
+      "visible": 124,
+      "holdout": 132
+    },
+    "holiday_adjust": {
+      "baseline": 1,
+      "visible": 0,
+      "holdout": 4
+    },
+    "amount_before_status": {
+      "baseline": 1,
+      "visible": 912,
+      "holdout": 912
+    },
+    "date_before_amount": {
+      "baseline": 1,
+      "visible": 144,
+      "holdout": 144
+    }
+  },
+  "killed": {
+    "baseline": 17,
+    "visible": 22,
+    "holdout": 23
+  },
+  "hash": "0cd069cec547aede8849d71fc2b0618c26283276265c46097478773c5db2048b"
+}
