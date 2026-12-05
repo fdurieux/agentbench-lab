@@ -1,0 +1,13 @@
+flowchart LR
+  subgraph Public["Public repository"]
+    G["Generator code and 48 visible cases"]
+    D["Public development holdout: 96"]
+  end
+  subgraph Private["Private evaluation environment"]
+    K["Local key: at least 32 random bytes"] --> H["HMAC-selected disjoint anchors"]
+    H --> V["Dual verification and select 96"]
+    V --> S["Sandbox evaluation and parent-side scoring"]
+    S --> R["Private results and manifest"]
+  end
+  G --> H
+  G --> S

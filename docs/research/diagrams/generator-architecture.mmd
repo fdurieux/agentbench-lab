@@ -1,0 +1,10 @@
+flowchart TD
+  P["Policy + OpenAPI + case schema"] --> G["Deterministic generator: 3 × 8 × 19 × 12"]
+  G --> O1["Primary oracle: ordered datetime rules"]
+  G --> O2["Independent oracle: integer Gregorian arithmetic"]
+  O1 --> V["Exact agreement; abort on mismatch"]
+  O2 --> V
+  V --> A["Visible: 2,736"]
+  V --> B["Public holdout: 2,736"]
+  A --> M["Mutation analysis"]
+  B --> M
