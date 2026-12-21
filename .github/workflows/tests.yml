@@ -1,0 +1,37 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unittest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The scorer's sandbox is bubblewrap inside Debian bookworm, as on the run hosts. Nested
+    # namespaces in a container need these options; the container holds no secret.
+    container:
+      image: debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+      options: --privileged --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+    env:
+      AGENTBENCH_REQUIRE_SANDBOX: "1"  # a missing sandbox fails here instead of skipping
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Install Python, bubblewrap and prlimit
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 bubblewrap util-linux git ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests (no paid call; fixture models only)
+        run: python3 -m unittest discover -s tests -v

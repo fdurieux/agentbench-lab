@@ -14,6 +14,7 @@ from profiler.model import Fixture, TOOL, read_spec_tool
 from profiler.profile import _generate, load_workload
 from profiler.sandbox import Sandbox
 from profiler.trace import Trace
+from sandbox_support import require_sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_TOOL = {
@@ -59,6 +60,7 @@ def generate(fragments, visible, **changes):
 
 def setUpModule():
     global SANDBOX
+    require_sandbox()
     SANDBOX = Sandbox(4)
     SANDBOX.verify()
 

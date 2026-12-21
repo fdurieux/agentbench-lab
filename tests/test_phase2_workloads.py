@@ -3,7 +3,6 @@ import importlib.util
 import json
 import os
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +18,8 @@ _spec.loader.exec_module(generate)
 A, B, M = generate.W3A, generate.W3B, generate.W3M
 
 from profiler.profile import load_workload  # noqa: E402
-from profiler.sandbox import Sandbox, SandboxError  # noqa: E402
+from profiler.sandbox import Sandbox  # noqa: E402
+from sandbox_support import require_sandbox  # noqa: E402
 
 
 def both(entry, request):
@@ -146,13 +146,8 @@ class Workloads(unittest.TestCase):
                                      and c.get("entry", "evaluate") == entry), per)
 
     def test_reference_passes_every_case_in_the_sandbox(self):
-        if shutil.which("bwrap") is None:
-            self.skipTest("bubblewrap is not installed")
+        require_sandbox()
         sandbox = Sandbox(20)
-        try:
-            sandbox.verify()
-        except SandboxError as exc:
-            self.skipTest(f"sandbox unavailable: {exc}")
         refs = {"w1": ROOT / "research" / "execution-pattern-phase1b" / "oracle.py",
                 "w2": ROOT / "research" / "execution-pattern-phase1b" / "oracle.py",
                 "w3": HERE / "w3_oracle.py"}
