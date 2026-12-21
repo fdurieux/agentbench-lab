@@ -122,6 +122,13 @@ class Runner(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("must be outside the repository", out.stderr)
 
+    def test_haiku_is_calibration_only(self):
+        out = subprocess.run([sys.executable, str(HERE / "run_phase1b.py"), "--public-workload", "x",
+                              "--private-workload", "y", "--out", "z", "--model", "claude-haiku-5-5"],
+                             capture_output=True, text=True, cwd=ROOT)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("calibration step only", out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

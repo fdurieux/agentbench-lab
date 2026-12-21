@@ -35,6 +35,9 @@ REPO = HERE.parents[1]
 
 CAP_USD = 10.0  # amendment 04: the owner's written authorisation, 2026-12-21 14:48 UTC
 MODEL = "claude-sonnet-5-5"
+# Amendment 05: Haiku 5.5 may run the calibration step only (--model claude-haiku-5-5 --calibration-only).
+CALIBRATION_ONLY_MODELS = {"claude-haiku-5-5": {"input_per_million": 0.1, "cached_input_per_million": 0.1,
+                                                "output_per_million": 0.5}}
 ENDPOINT = "https://api.anthropic.com/v1/chat/completions"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 PRICING = {"input_per_million": 2.0, "cached_input_per_million": 2.0, "output_per_million": 10.0}
@@ -67,6 +70,13 @@ def variant(arm):
         "max_model_calls": calls, "parameters": {"max_completion_tokens": MAX_COMPLETION_TOKENS},
         "pricing": PRICING,
     }
+
+
+def use_model(model, pricing):
+    global MODEL, PRICING, WORST_PER_CALL
+    MODEL, PRICING = model, pricing
+    WORST_PER_CALL = (MAX_INPUT_TOKENS_PER_CALL * PRICING["input_per_million"]
+                      + MAX_COMPLETION_TOKENS * PRICING["output_per_million"]) / 1_000_000
 
 
 def worst_case(arm, repetitions):
@@ -111,7 +121,14 @@ def main():
     parser.add_argument("--public-workload", type=Path, required=True)
     parser.add_argument("--private-workload", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True, help="new directory outside the repository")
+    parser.add_argument("--model", default=MODEL, choices=[MODEL, *CALIBRATION_ONLY_MODELS])
+    parser.add_argument("--calibration-only", action="store_true",
+                        help="score R and run the calibration step only, then stop")
     args = parser.parse_args()
+    if args.model != MODEL:
+        if not args.calibration_only:
+            sys.exit(f"{args.model} is authorised for the calibration step only (amendment 05)")
+        use_model(args.model, CALIBRATION_ONLY_MODELS[args.model])
     if CAP_USD is None:
         sys.exit("No paid call is authorised for phase 1b. An authorisation amendment must set CAP_USD first.")
     if args.out.resolve().is_relative_to(REPO) or args.private_workload.resolve().is_relative_to(REPO):
@@ -129,10 +146,16 @@ def main():
     total, row = invoke(arms[CALIBRATION_ARM], 0, CALIBRATION_REPETITIONS, args.public_workload, args.out,
                         "calibration-public", 0.0)
     if row["accepted"] >= CEILING_ACCEPTED:
-        (args.out / "spend.json").write_text(json.dumps({"total_usd": total, "cap_usd": CAP_USD, "stopped": "ceiling"}))
+        (args.out / "spend.json").write_text(json.dumps({"total_usd": total, "cap_usd": CAP_USD, "stopped": "ceiling", "model": MODEL}))
         print(f"STOP: calibration accepted {row['accepted']}/{row['attempts']}, at or above "
               f"{CEILING_ACCEPTED}. The workload is at the ceiling; the main run is not started.", flush=True)
         sys.exit(5)
+    if args.calibration_only:
+        (args.out / "spend.json").write_text(json.dumps({"total_usd": total, "cap_usd": CAP_USD,
+                                                         "stopped": "calibration-only", "model": MODEL}))
+        print(f"Calibration only ({MODEL}): accepted {row['accepted']}/{row['attempts']}, below the ceiling. "
+              "The main run needs its own authorisation.", flush=True)
+        return
     total, _ = invoke(arms[CHECK_ARM], 0, 1, args.public_workload, args.out, "check-public", total)
     for seed in SEEDS:
         for arm in ARMS:
