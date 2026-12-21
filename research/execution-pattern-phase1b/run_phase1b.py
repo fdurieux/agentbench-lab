@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
-CAP_USD = None  # set only by an authorisation amendment that quotes the owner's written word
+CAP_USD = 10.0  # amendment 04: the owner's written authorisation, 2026-12-21 14:48 UTC
 MODEL = "claude-sonnet-5-5"
 ENDPOINT = "https://api.anthropic.com/v1/chat/completions"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
