@@ -4,9 +4,11 @@
 
 ## 1. Authorisation
 
-The repository owner's written authorisation, given on 2026-12-21 at 12:33 UTC, in answer to a proposal of model `claude-sonnet-5-5` with a spend cap of USD 10:
+The repository owner's written authorisation, given on 2026-12-21 at 14:48 UTC:
 
-> "Merged. Go with model and spending cap"
+> "Run the agentbench on sonnet 5.5 with the $10 cap"
+
+An earlier go-ahead at 12:33 UTC was withdrawn by the owner a minute later ("Stop"), before any call. Nothing was run under it.
 
 No other paid call is authorised by this amendment.
 
