@@ -168,7 +168,8 @@ class Runner(unittest.TestCase):
 
     def test_cap_and_models_are_the_authorised_ones(self):
         text = (HERE / "run_phase2.py").read_text()
-        self.assertIn("CAP_USD = 10.0  # amendment 07", text)
+        self.assertIn("CAP_USD = 10.0  # amendment 08", text)
+        self.assertEqual(self.script.MAX_COMPLETION_TOKENS, 16000)
         self.assertEqual((self.script.MAIN_MODEL, self.script.REFERENCE_MODEL), ("claude-haiku-5-5", "claude-sonnet-5-5"))
 
     def test_arms_are_amendment_06s(self):
@@ -189,6 +190,17 @@ class Runner(unittest.TestCase):
                     path = Path(tmp) / f"{kind}-{arm[0]}.json"
                     path.write_text(json.dumps(config))
                     self.assertEqual(load_config(path)["variants"][0]["max_model_calls"], arm[5])
+
+    def test_strict_check_catches_format_errors_and_truncation(self):
+        rows = [{"status": "accepted", "truncated_calls": 0},
+                {"status": "invalid_tool_calls", "rejection": "tool_call_count=20", "truncated_calls": 0},
+                {"status": "candidate_execution_error", "truncated_calls": 2},
+                {"status": "http_400", "truncated_calls": 0}]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "results.json").write_text(json.dumps({"attempts": {"I0": rows}}))
+            self.assertEqual(self.script.runner_errors(Path(tmp)), ["http_400"])
+            self.assertEqual(self.script.runner_errors(Path(tmp), strict=True),
+                             ["http_400", "invalid_tool_calls:tool_call_count=20", "truncated:2"])
 
     def test_private_paths_stay_outside(self):
         out = subprocess.run([sys.executable, str(HERE / "run_phase2.py"), "--public", "x", "--private", "y",

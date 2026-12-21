@@ -1,5 +1,8 @@
 """Run phase 2 of the execution-pattern pre-registration (amendment 06) under a hard spend cap.
 
+Phase 2b (amendment 08) reruns it with the runner fixes of PR 16, a 16000-token completion
+cap, and a stop on any runner, format or truncation error in a calibration or live check.
+
 CAP_USD, the main-run model and the reference-calibration model are set by amendment 07,
 which quotes the repository owner's written authorisation. Steps, each a stop point:
 
@@ -33,7 +36,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 
-CAP_USD = 10.0  # amendment 07: the owner's written authorisation, 2026-12-21 15:24 UTC
+CAP_USD = 10.0  # amendment 08: the owner's choice "Fix, then rerun (cap USD 10)", 2026-12-21 20:44 UTC
 MAIN_MODEL = "claude-haiku-5-5"
 REFERENCE_MODEL = "claude-sonnet-5-5"  # calibration for the record only (amendment 06, section 5.3)
 PRICING = {
@@ -42,8 +45,8 @@ PRICING = {
 }
 ENDPOINT = "https://api.anthropic.com/v1/chat/completions"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
-MAX_COMPLETION_TOKENS = 4000
-MAX_INPUT_TOKENS_PER_CALL = 40000  # bound used only for the guard's worst case
+MAX_COMPLETION_TOKENS = 16000  # amendment 08 (4000 under amendment 07)
+MAX_INPUT_TOKENS_PER_CALL = 80000  # bound used only for the guard's worst case
 SEEDS = (1, 2, 3)
 REPETITIONS = 10
 WORKLOADS = ("w1", "w2", "w3")
@@ -121,13 +124,23 @@ class Ledger:
 
 
 RUNNER_ERRORS = ("model_transport_error", "invalid_model_response")  # and every http_<code>
+FORMAT_ERRORS = ("invalid_tool_calls", "invalid_plan", "missing_or_oversized_code", "unexpected_tool_calls")
 
 
-def runner_errors(run_dir):
-    """Attempt statuses that point at the endpoint or the runner rather than the candidate (amendment 07)."""
+def runner_errors(run_dir, strict=False):
+    """Attempt problems that point at the endpoint or the harness rather than the candidate.
+
+    Amendment 07: transport and HTTP errors. Amendment 08 (strict, used on calibrations and live
+    checks): also the arm's format errors and any reply cut off at the completion cap.
+    """
     results = json.loads((run_dir / "results.json").read_text())
-    statuses = [row["status"] for rows in results["attempts"].values() for row in rows]
-    return [status for status in statuses if status in RUNNER_ERRORS or str(status).startswith("http_")]
+    rows = [row for rows in results["attempts"].values() for row in rows]
+    found = [row["status"] for row in rows
+             if row["status"] in RUNNER_ERRORS or str(row["status"]).startswith("http_")]
+    if strict:
+        found += [f"{row['status']}:{row.get('rejection')}" for row in rows if row["status"] in FORMAT_ERRORS]
+        found += [f"truncated:{row['truncated_calls']}" for row in rows if row.get("truncated_calls")]
+    return found
 
 
 def score_reference(kind, workload):
@@ -184,6 +197,12 @@ def main():
                             f"{kind}-calibration")
         ledger.invoke(calibration, REFERENCE_MODEL, 0, CALIBRATION_REPETITIONS, args.public / kind,
                       f"{kind}-calibration-reference")
+        for label in (f"{kind}-calibration", f"{kind}-calibration-reference"):
+            errors = runner_errors(args.out / label, strict=True)
+            if errors:
+                ledger.save(stopped=f"{label}: {errors}")
+                print(f"STOP: {label} ended in {errors}. The run is void.", flush=True)
+                sys.exit(6)
         if row["accepted"] >= CEILING_ACCEPTED:
             print(f"{kind}: dropped, calibration accepted {row['accepted']}/{row['attempts']} (ceiling).", flush=True)
         else:
@@ -198,7 +217,7 @@ def main():
         arm = dict((arm[0], arm) for arm in ARMS[kind])[CHECK_ARM[kind]]
         label = f"{kind}-check"
         ledger.invoke(arm, MAIN_MODEL, 0, 1, args.public / kind, label)
-        errors = runner_errors(args.out / label)
+        errors = runner_errors(args.out / label, strict=True)
         if errors:
             ledger.save(kept=kept, stopped=f"live check {kind}: {errors}")
             print(f"STOP: the live check on {kind} ended in {errors}. The run is void.", flush=True)

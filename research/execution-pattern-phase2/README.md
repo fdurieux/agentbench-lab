@@ -18,4 +18,4 @@ python3 research/execution-pattern-phase2/generate.py --workload w3 \
 
 Arm R, the reference, is phase 1b's `oracle.py` for W1 and W2 and `w3_oracle.py` for W3. Each passes all 128 cases in the sandbox (`tests/test_phase2_workloads.py`). The visible cases are public, so no workload claims they are unseen. The pre-registration of the phase 2 run is a separate amendment, written before any paid call.
 
-`run_phase2.py` runs phase 2 as registered in amendments 06 and 07, under the USD 10 cap: R, calibrations, live checks and the main run, with a spend guard before each invocation.
+`run_phase2.py` runs phase 2 as registered in amendments 06 and 07, and phase 2b under amendment 08, each under a USD 10 cap: R, calibrations, live checks and the main run, with a spend guard before each invocation.
