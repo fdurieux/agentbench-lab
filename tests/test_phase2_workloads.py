@@ -1,10 +1,14 @@
 """Phase 2 workloads: reference agreement, hand-checked examples, spec shape, mutant gate."""
 import importlib.util
 import json
+import os
 import random
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,6 +162,44 @@ class Workloads(unittest.TestCase):
                 checks, status = sandbox.evaluate(ref.read_text(), cases)
                 self.assertIsNone(status)
                 self.assertTrue(all(checks.values()))
+
+
+class Runner(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("phase2_run", HERE / "run_phase2.py")
+        cls.script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.script)
+
+    def test_cap_and_models_are_the_authorised_ones(self):
+        text = (HERE / "run_phase2.py").read_text()
+        self.assertIn("CAP_USD = 10.0  # amendment 07", text)
+        self.assertEqual((self.script.MAIN_MODEL, self.script.REFERENCE_MODEL), ("claude-haiku-5-5", "claude-sonnet-5-5"))
+
+    def test_arms_are_amendment_06s(self):
+        amendment = (ROOT / "docs" / "research" / "execution-pattern-preregistration-amendment-06.md").read_text()
+        for kind, arms in self.script.ARMS.items():
+            for arm_id, workflow, repairs, feedback, rounds, calls in arms:
+                shown = "planner_workers (`workers: 4`)" if workflow == "planner_workers" else workflow
+                row = f"| {kind.upper()} | {arm_id} | {shown} | {repairs} | {feedback} | {rounds} | {calls} |"
+                self.assertIn(row, amendment)
+
+    def test_variants_pass_the_runner_validation(self):
+        from profiler.profile import load_config
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "placeholder"}):
+            for kind, arms in self.script.ARMS.items():
+                for arm in arms:
+                    config = self.script.SETTINGS | {"baseline": arm[0], "repetitions": 10, "seed": 1,
+                                                  "variants": [self.script.variant(arm, self.script.MAIN_MODEL)]}
+                    path = Path(tmp) / f"{kind}-{arm[0]}.json"
+                    path.write_text(json.dumps(config))
+                    self.assertEqual(load_config(path)["variants"][0]["max_model_calls"], arm[5])
+
+    def test_private_paths_stay_outside(self):
+        out = subprocess.run([sys.executable, str(HERE / "run_phase2.py"), "--public", "x", "--private", "y",
+                              "--out", "z"], capture_output=True, text=True, cwd=ROOT)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("must be outside the repository", out.stderr)
 
 
 if __name__ == "__main__":
