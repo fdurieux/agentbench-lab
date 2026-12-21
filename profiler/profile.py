@@ -43,6 +43,7 @@ SPEC_TITLES = {"policy": "Policy", "openapi": "OpenAPI"}
 WORKFLOWS = ("inline", "tools", "planner_workers")
 MAX_FRAGMENTS = 64
 MAX_SPEC_BYTES = 600_000
+MAX_TOOL_CALLS = 16  # read_spec calls served from one reply (4 until amendment 08)
 FEEDBACK_CASES, FEEDBACK_CHARS = 5, 800
 RATES = ("input_per_million", "cached_input_per_million", "output_per_million", "hourly")
 FIXTURES = {"fixture-reference", "fixture-short-notice"}
@@ -212,26 +213,35 @@ def _model_attributes(attributes, usage):
 
 def _execute_tools(message, messages, fragments, trace, parent):
     calls = message["tool_calls"]
-    if not isinstance(calls, list) or not 1 <= len(calls) <= 4:
-        raise ModelError("invalid_tool_calls")
+    if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_TOOL_CALLS:
+        count = len(calls) if isinstance(calls, list) else "not_a_list"
+        raise ModelError("invalid_tool_calls", detail=f"tool_call_count={count}")
     packed = []
     answers = []
     for call in calls:
+        reason = "call_shape"
         try:
             identifier = call["id"]
             function = call["function"]
             arguments = function["arguments"]
             name = function["name"]
+            if name != "read_spec":
+                reason = "tool_name"
+                raise ValueError
             if (not isinstance(identifier, str) or len(identifier) > 256 or not isinstance(arguments, str)
-                    or len(arguments) > 1000 or name != "read_spec" or call["type"] != "function"):
+                    or len(arguments) > 1000 or call["type"] != "function"):
                 raise ValueError
             packed.append({"id": identifier, "type": "function", "function": function})
+            reason = "arguments"
             args = json.loads(arguments)
             key = args["name"]
-            if not isinstance(key, str) or key not in fragments or key == "brief" or set(args) != {"name"}:
+            if not isinstance(key, str) or set(args) != {"name"}:
+                raise ValueError
+            if key not in fragments or key == "brief":
+                reason = "unknown_fragment"
                 raise ValueError
         except (KeyError, TypeError, ValueError, RecursionError) as exc:
-            raise ModelError("invalid_tool_calls") from exc
+            raise ModelError("invalid_tool_calls", detail=reason) from exc
         with trace.span("execute_tool read_spec", "tools", parent, **{
             "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "read_spec",
             "profiler.spec_fragment": key,
@@ -327,6 +337,10 @@ class _Session:
                 roles[role] = roles.get(role, 0) + 1
                 _model_attributes(attributes, reply.usage)
                 attributes["gen_ai.response.model"] = reply.served_model
+                if reply.finish_reason is not None:
+                    attributes["gen_ai.response.finish_reasons"] = [reply.finish_reason]
+                    if reply.finish_reason == "length":
+                        self.transport["truncated"] = self.transport.get("truncated", 0) + 1
             return reply.message
 
 
@@ -347,9 +361,12 @@ def _plan_and_build(session, variant, fragments):
     spec = fragments["brief"] + _inline_spec(fragments)
     reply = session.ask([{"role": "system", "content": PLANNER}, {"role": "user", "content": spec}], None, "planner")
     try:
+        detail = "plan_unparsed"
         parts = _json_reply(reply.get("content"))["parts"]
+        detail = "part_count"
         if not isinstance(parts, list) or not 1 <= len(parts) <= 8:
             raise ValueError("part count")
+        detail = "part_shape"
         for part in parts:
             _label(part["name"], "part name")
             if (not isinstance(part["functions"], list) or not part["functions"]
@@ -357,7 +374,7 @@ def _plan_and_build(session, variant, fragments):
                     or not isinstance(part["instructions"], str)):
                 raise ValueError("part shape")
     except (KeyError, TypeError, ValueError, RecursionError) as exc:
-        raise ModelError("invalid_plan") from exc
+        raise ModelError("invalid_plan", detail=detail) from exc
     if len(session.calls) + len(parts) > variant["max_model_calls"]:
         raise ModelError("plan_exceeds_call_limit")
 
@@ -483,6 +500,9 @@ def _task(index, variant, config, fragments, visible, sandbox):
         except ModelError as exc:
             status = exc.code
             parent["attributes"]["error.type"] = status
+            if exc.detail:
+                parent["attributes"]["profiler.rejection"] = exc.detail
+                transport["rejection"] = exc.detail
     latency_ns = parent["duration_ns"]
     cost, cost_complete = _token_cost(calls, variant["pricing"])
     durations = trace.spans_by_category()
@@ -494,6 +514,7 @@ def _task(index, variant, config, fragments, visible, sandbox):
         "status": status, "model_calls": len(calls),
         "transport_retries": transport["retries"], "repairs": transport["repairs"],
         "reviews": transport.get("reviews", 0), "calls_by_role": transport.get("roles", {}),
+        "truncated_calls": transport.get("truncated", 0), "rejection": transport.get("rejection"),
         "known_token_cost_usd": cost, "token_cost_complete": cost_complete,
         "reported_input_tokens": sum(item.input_tokens for item in calls if item),
         "reported_output_tokens": sum(item.output_tokens for item in calls if item),

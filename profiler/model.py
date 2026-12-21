@@ -87,14 +87,16 @@ class Reply:
     message: dict
     usage: Usage | None
     served_model: str | None = None
+    finish_reason: str | None = None
 
 
 class ModelError(Exception):
-    def __init__(self, code, retryable=False, usage=None):
+    def __init__(self, code, retryable=False, usage=None, detail=None):
         super().__init__(code)
         self.code = code
         self.retryable = retryable
         self.usage = usage
+        self.detail = detail  # which check failed, for the trace; never model text
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -144,7 +146,9 @@ class ChatEndpoint:
         if not isinstance(message, dict):
             raise ModelError("invalid_model_response", usage=usage)
         served_model = item.get("model")
-        return Reply(message, usage, served_model if isinstance(served_model, str) else None)
+        finish = item["choices"][0].get("finish_reason") if isinstance(item["choices"][0], dict) else None
+        return Reply(message, usage, served_model if isinstance(served_model, str) else None,
+                     finish if isinstance(finish, str) and len(finish) <= 64 else None)
 
 
 class Fixture:
