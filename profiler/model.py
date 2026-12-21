@@ -7,19 +7,27 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-TOOL = {
-    "type": "function",
-    "function": {
-        "name": "read_spec",
-        "description": "Read one normative specification fragment.",
-        "parameters": {
-            "type": "object",
-            "properties": {"name": {"type": "string", "enum": ["policy", "openapi"]}},
-            "required": ["name"],
-            "additionalProperties": False,
+def read_spec_tool(names, descriptions=None):
+    """The read_spec tool over a workload's fragment names, with an optional catalogue."""
+    description = "Read one normative specification fragment."
+    if descriptions:
+        description += " Fragments:\n" + "\n".join(f"- {name}: {descriptions.get(name, '')}" for name in names)
+    return {
+        "type": "function",
+        "function": {
+            "name": "read_spec",
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "enum": list(names)}},
+                "required": ["name"],
+                "additionalProperties": False,
+            },
         },
-    },
-}
+    }
+
+
+TOOL = read_spec_tool(("policy", "openapi"))
 MAX_RESPONSE = 2_000_000
 
 REFERENCE = """from datetime import date, timedelta
@@ -109,7 +117,7 @@ class ChatEndpoint:
             "model": settings["model"], "messages": messages, "stream": False, "n": 1,
         }
         if tools:
-            body["tools"] = [TOOL]
+            body["tools"] = tools
         request = Request(settings["endpoint"], data=json.dumps(body).encode(), headers=headers)
         try:
             with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
@@ -145,9 +153,19 @@ class Fixture:
 
     def complete(self, messages, tools, timeout):
         time.sleep(min(0.012, timeout))
+        role = messages[0]["content"]
+        if role.startswith("You plan"):
+            plan = {"parts": [{"name": "core", "functions": ["evaluate"], "instructions": "Implement evaluate."}]}
+            return Reply({"role": "assistant", "content": json.dumps(plan)}, Usage(900, 60, 0), self.model)
+        if role.startswith("You review"):
+            candidate = messages[-1]["content"]
+            issues = ["The notice period is fourteen calendar days, not thirteen."] if ".days < 13" in candidate else []
+            verdict = {"approve": not issues, "issues": issues}
+            return Reply({"role": "assistant", "content": json.dumps(verdict)}, Usage(1500, 40, 0), self.model)
+        reviewed = messages[-1]["role"] == "user" and messages[-1]["content"].startswith("A reviewer found")
         if tools:
             seen = sum(message["role"] == "tool" for message in messages)
-            fragments = ("policy", "openapi")
+            fragments = tuple(tools[0]["function"]["parameters"]["properties"]["name"]["enum"])
             if seen < len(fragments):
                 name = fragments[seen]
                 call = {
@@ -158,7 +176,7 @@ class Fixture:
                 return Reply({"role": "assistant", "content": None, "tool_calls": [call]},
                              Usage(320 + seen * 360, 24, seen * 160), self.model)
         source = REFERENCE
-        if self.model == "fixture-short-notice":
+        if self.model == "fixture-short-notice" and not reviewed:
             source = source.replace(".days < 14", ".days < 13")
         return Reply({"role": "assistant", "content": source},
                      Usage(1220, 315, 300 if tools else 0), self.model)
