@@ -1,0 +1,58 @@
+openapi: 3.1.0
+info:
+  title: Synthetic mortgage servicing
+  version: 2.0.0
+paths:
+  /early-repayments/quote:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [loan_status, requested_principal_cents, outstanding_principal_cents, original_principal_cents, prepaid_this_year_cents, request_date, requested_settlement_date, fixed_rate_end_date]
+              properties:
+                loan_status:
+                  type: string
+                requested_principal_cents:
+                  description: Validated by rule 2 of the policy, which takes precedence over this schema.
+                outstanding_principal_cents:
+                  type: integer
+                  minimum: 0
+                original_principal_cents:
+                  type: integer
+                  minimum: 0
+                prepaid_this_year_cents:
+                  type: integer
+                  minimum: 0
+                request_date:
+                  description: Validated by rule 3 of the policy.
+                requested_settlement_date:
+                  description: Validated by rule 3 of the policy.
+                fixed_rate_end_date:
+                  description: Validated by rule 3 of the policy.
+      responses:
+        '200':
+          description: Early repayment quote
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, reason, settlement_date, fee_cents, remaining_principal_cents]
+                properties:
+                  status:
+                    enum: [REJECTED, SCHEDULED]
+                  reason:
+                    enum: [LOAN_NOT_ACTIVE, LOAN_SUSPENDED, INVALID_AMOUNT, INVALID_DATE, REMAINING_BELOW_MINIMUM, NOTICE_TOO_SHORT, null]
+                  settlement_date:
+                    type: [string, 'null']
+                    format: date
+                  fee_cents:
+                    type: [integer, 'null']
+                    minimum: 0
+                  remaining_principal_cents:
+                    type: [integer, 'null']
+                    minimum: 0
