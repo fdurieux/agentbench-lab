@@ -115,11 +115,12 @@ class Generation(unittest.TestCase):
 
 
 class Runner(unittest.TestCase):
-    def test_refuses_without_authorisation(self):
+    def test_cap_is_the_authorised_one_and_private_paths_stay_outside(self):
+        self.assertIn("CAP_USD = 10.0  # amendment 04", (HERE / "run_phase1b.py").read_text())
         out = subprocess.run([sys.executable, str(HERE / "run_phase1b.py"), "--public-workload", "x",
-                              "--private-workload", "y", "--out", "z"], capture_output=True, text=True)
+                              "--private-workload", "y", "--out", "z"], capture_output=True, text=True, cwd=ROOT)
         self.assertNotEqual(out.returncode, 0)
-        self.assertIn("No paid call is authorised", out.stderr)
+        self.assertIn("must be outside the repository", out.stderr)
 
 
 if __name__ == "__main__":
