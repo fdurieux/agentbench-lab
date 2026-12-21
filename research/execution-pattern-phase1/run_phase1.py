@@ -26,7 +26,9 @@ CAP_USD = 10.0
 MODEL = "claude-sonnet-5-5"
 ENDPOINT = "https://api.anthropic.com/v1/chat/completions"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
-PRICING = {"input_per_million": 2.0, "cached_input_per_million": 0.10, "output_per_million": 10.0}
+# Amendment 02: cached input priced at the full input rate, so a missing cached count is
+# a complete (upper-bound) cost and the guard counts the upper bound as spent.
+PRICING = {"input_per_million": 2.0, "cached_input_per_million": 2.0, "output_per_million": 10.0}
 MAX_COMPLETION_TOKENS = 4000
 MAX_INPUT_TOKENS_PER_CALL = 8000  # bound used only for the guard's worst case
 SEEDS = (1, 2, 3)
@@ -93,6 +95,14 @@ def main():
     if args.out.resolve().is_relative_to(repo) or args.private_workload.resolve().is_relative_to(repo):
         sys.exit("private workload and results must be outside the repository")
     args.out.mkdir(parents=True, exist_ok=False)
+    # Amendment 02: score arm R (H4) before any paid call; stop if it fails.
+    reference = subprocess.run([sys.executable, str(Path(__file__).with_name("score_reference.py")),
+                                "--workload", str(args.private_workload)],
+                               check=True, capture_output=True, text=True).stdout
+    (args.out / "reference.json").write_text(reference)
+    if not json.loads(reference)["h4_holds"]:
+        print("STOP: the reference implementation fails the holdout (H4). Examine the workload.", flush=True)
+        sys.exit(4)
     total = 0.0
     check = next(arm for arm in ARMS if arm[0] == CHECK_ARM)
     total = invoke(check, 0, 1, args.public_workload, args.out, "check-public", total)
