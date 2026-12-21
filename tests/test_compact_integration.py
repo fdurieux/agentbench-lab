@@ -5,10 +5,12 @@ import tempfile
 import unittest
 
 from profiler.profile import load_config, load_workload, run
+from sandbox_support import needs_sandbox
 from workload_tools import compact, calibrate
 
 
 class CompactIntegration(unittest.TestCase):
+    @needs_sandbox
     def test_fixture_end_to_end(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)

@@ -11,6 +11,7 @@ import unittest
 from profiler.model import REFERENCE, Usage
 from profiler.profile import _token_cost
 from profiler.sandbox import Sandbox
+from sandbox_support import needs_sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -77,6 +78,7 @@ class ProfilerTests(unittest.TestCase):
         self.assertAlmostEqual(lower_bound, 0.00210)
         self.assertFalse(complete)
 
+    @needs_sandbox
     def test_sandbox_bounds_execution(self):
         sandbox = Sandbox(1.5)
         sandbox.verify()
@@ -85,6 +87,7 @@ class ProfilerTests(unittest.TestCase):
         )
         self.assertEqual((checks, status), ({"loop": False}, "judge_timeout"))
 
+    @needs_sandbox
     def test_live_protocol_tools_repair_quality_cost_and_trace(self):
         with stub_server() as (url, requests), tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
