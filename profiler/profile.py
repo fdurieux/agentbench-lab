@@ -13,7 +13,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from .model import ChatEndpoint, Fixture, ModelError
+from .model import ChatEndpoint, Fixture, ModelError, read_spec_tool
 from .sandbox import MAX_CODE, Sandbox, SandboxError
 from .trace import Trace
 
@@ -22,7 +22,28 @@ SYSTEM = (
     "or in one Python code fence. Use only the Python standard library. "
     "The spec fragments are authoritative. Your function takes a decoded JSON object."
 )
+PLANNER = (
+    "You plan the implementation of a Python module for other engineers. Split the work into independent parts "
+    "that can be written separately. Reply with JSON only: {\"parts\": [{\"name\": str, \"functions\": [str], "
+    "\"instructions\": str}]}. Every public function the spec requires belongs to exactly one part."
+)
+WORKER = (
+    "Implement only the functions your part names, in one Python file, using only the Python standard library. "
+    "Return only the file as text or in one Python code fence. Prefix every private helper with an underscore "
+    "and your part's name, so parts can be joined into one module. The spec fragments are authoritative. "
+    "Each public function takes a decoded JSON object."
+)
+EVALUATOR = (
+    "You review a candidate Python file against its specification before it ships. You cannot run it. "
+    "Reply with JSON only: {\"approve\": bool, \"issues\": [str]}. Approve unless you find a concrete "
+    "deviation from the spec; name each one precisely."
+)
 SPECS = {"policy": "policy.md", "openapi": "openapi.yaml"}
+SPEC_TITLES = {"policy": "Policy", "openapi": "OpenAPI"}
+WORKFLOWS = ("inline", "tools", "planner_workers")
+MAX_FRAGMENTS = 64
+MAX_SPEC_BYTES = 600_000
+FEEDBACK_CASES, FEEDBACK_CHARS = 5, 800
 RATES = ("input_per_million", "cached_input_per_million", "output_per_million", "hourly")
 FIXTURES = {"fixture-reference", "fixture-short-notice"}
 
@@ -70,16 +91,19 @@ def load_config(path):
             raise ValueError("each variant must be an object")
         variant = {
             "workflow": "inline", "concurrency": 1, "repair_attempts": 0, "transport_retries": 0,
-            "max_model_calls": 8, "parameters": {}, "hardware": "unspecified", "runtime": "unspecified",
+            "max_model_calls": 8, "repair_feedback": "ids", "evaluator_rounds": 0, "workers": 4, "parameters": {}, "hardware": "unspecified", "runtime": "unspecified",
         } | entry
         _label(variant["id"], "variant id")
         if not isinstance(variant["model"], str) or not variant["model"].strip():
             raise ValueError("variant model must be a nonempty string")
-        if variant["workflow"] not in ("tools", "inline"):
-            raise ValueError("workflow must be tools or inline")
+        if variant["workflow"] not in WORKFLOWS:
+            raise ValueError("workflow must be " + ", ".join(WORKFLOWS))
+        if variant["repair_feedback"] not in ("ids", "output"):
+            raise ValueError("repair_feedback must be ids or output")
         for key, low, high in (
             ("concurrency", 1, 128), ("repair_attempts", 0, 10),
             ("transport_retries", 0, 10), ("max_model_calls", 1, 60),
+            ("evaluator_rounds", 0, 5), ("workers", 1, 16),
         ):
             _number(variant[key], key, low, high, integer=True)
         parameters = variant["parameters"]
@@ -122,10 +146,39 @@ def load_config(path):
     return settings
 
 
+class Fragments(dict):
+    """The brief and spec fragments, in order; descriptions come from an optional spec.json manifest."""
+    descriptions = None
+
+
+def _manifest(directory):
+    path = directory / "spec.json"
+    if not path.exists():
+        return dict(SPECS), None
+    data = read_json(path)
+    entries = data.get("fragments") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_FRAGMENTS:
+        raise ValueError(f"spec.json needs 1 to {MAX_FRAGMENTS} fragments")
+    files, descriptions = {}, {}
+    for entry in entries:
+        name = _label(entry.get("name") if isinstance(entry, dict) else None, "fragment name")
+        filename = entry.get("file")
+        description = entry.get("description", "")
+        if (name == "brief" or name in files or not isinstance(filename, str) or not isinstance(description, str)
+                or len(description) > 300 or Path(filename).name != filename):
+            raise ValueError(f"invalid spec fragment {name}")
+        files[name], descriptions[name] = filename, description
+    return files, descriptions
+
+
 def load_workload(directory):
     directory = Path(directory)
-    paths = {"brief": "README.md", **SPECS}
-    parts = {name: (directory / filename).read_text(encoding="utf-8") for name, filename in paths.items()}
+    files, descriptions = _manifest(directory)
+    paths = {"brief": "README.md", **files}
+    parts = Fragments((name, (directory / filename).read_text(encoding="utf-8")) for name, filename in paths.items())
+    parts.descriptions = descriptions
+    if sum(len(text.encode()) for text in parts.values()) > MAX_SPEC_BYTES:
+        raise ValueError("the brief and spec fragments exceed the size limit")
     cases_file = directory / "cases.json"
     cases = read_json(cases_file)
     if not isinstance(cases, list) or not cases:
@@ -135,12 +188,15 @@ def load_workload(directory):
         case_id = _label(case["id"], "case id")
         if (case_id in ids or case["split"] not in ("visible", "holdout")
                 or type(case["critical"]) is not bool or not isinstance(case["group"], str)
-                or not isinstance(case["input"], dict) or not isinstance(case["expected"], dict)):
+                or not isinstance(case["input"], dict) or not isinstance(case["expected"], dict)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", case.get("entry", "evaluate"))):
             raise ValueError(f"invalid or duplicate case {case_id}")
         ids.add(case_id)
     if {case["split"] for case in cases} != {"visible", "holdout"}:
         raise ValueError("the workload needs both visible and holdout cases")
     hashes = {name: sha256(text.encode()).hexdigest() for name, text in parts.items()}
+    if descriptions is not None:
+        hashes["spec_manifest"] = sha256((directory / "spec.json").read_bytes()).hexdigest()
     hashes["cases"] = sha256(cases_file.read_bytes()).hexdigest()
     return parts, cases, hashes
 
@@ -201,60 +257,193 @@ def _source(content):
     return stripped
 
 
-def _generate(client, variant, config, fragments, visible, sandbox, trace, parent, calls, transport):
-    use_tools = variant["workflow"] == "tools"
-    prompt = fragments["brief"]
-    if not use_tools:
-        prompt += "\n\nPolicy:\n" + fragments["policy"] + "\n\nOpenAPI:\n" + fragments["openapi"]
-    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
-    repairs = 0
-    source = None
-    for _ in range(variant["max_model_calls"]):
-        with trace.span("chat " + variant["model"], "model", parent, **{
-            "gen_ai.operation.name": "chat", "gen_ai.request.model": variant["model"],
-        }) as span:
-            attributes = span["attributes"]
-            try:
-                reply = client.complete(messages, use_tools, config["request_timeout_s"])
-            except ModelError as exc:
-                calls.append(exc.usage)
-                _model_attributes(attributes, exc.usage)
-                attributes["error.type"] = exc.code
-                if exc.retryable and transport["retries"] < variant["transport_retries"]:
-                    transport["retries"] += 1
-                    continue
-                raise
-            calls.append(reply.usage)
-            _model_attributes(attributes, reply.usage)
-            attributes["gen_ai.response.model"] = reply.served_model
-        message = reply.message
+def _inline_spec(fragments):
+    """Every spec fragment under a heading, as the inline workflow gives it."""
+    return "".join(f"\n\n{SPEC_TITLES.get(name, name)}:\n{text}" for name, text in fragments.items() if name != "brief")
+
+
+def _json_reply(content):
+    """A JSON object from a reply, allowing one code fence."""
+    if not isinstance(content, str):
+        raise ValueError("no content")
+    text = content.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t]*", text, re.DOTALL | re.I)
+    value = json.loads(fenced[1] if fenced else text)
+    if not isinstance(value, dict):
+        raise ValueError("not an object")
+    return value
+
+
+def _clip(value):
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return text if len(text) <= FEEDBACK_CHARS else text[:FEEDBACK_CHARS] + "..."
+
+
+def _repair_message(variant, results, status, outputs, visible):
+    failures = ", ".join(case_id for case_id, passed in results.items() if not passed)
+    text = f"Visible checks failed ({failures}). Recheck the rules and return the complete corrected file."
+    if variant["repair_feedback"] != "output":
+        return text
+    lines = []
+    for case in [case for case in visible if not results[case["id"]]][:FEEDBACK_CASES]:
+        actual = f"<{status}>" if status else _clip(outputs.get(case["id"]))
+        lines.append(f"- {case['id']}: input {_clip(case['input'])}; expected {_clip(case['expected'])}; "
+                     f"actual {actual}")
+    return text + "\n\nFailing visible cases (first " + str(len(lines)) + "):\n" + "\n".join(lines)
+
+
+class _Session:
+    """Model calls for one attempt: one budget, transport retries, one span per call."""
+
+    def __init__(self, client, variant, config, trace, parent, calls, transport):
+        self.client, self.variant, self.config = client, variant, config
+        self.trace, self.parent, self.calls, self.transport = trace, parent, calls, transport
+
+    def has_budget(self):
+        return len(self.calls) < self.variant["max_model_calls"]
+
+    def ask(self, messages, tools, role="generator"):
+        variant = self.variant
+        while True:
+            if not self.has_budget():
+                raise ModelError("model_call_limit")
+            attributes = {"gen_ai.operation.name": "chat", "gen_ai.request.model": variant["model"]}
+            if role != "generator":
+                attributes["profiler.role"] = role
+            with self.trace.span("chat " + variant["model"], "model", self.parent, **attributes) as span:
+                attributes = span["attributes"]
+                try:
+                    reply = self.client.complete(messages, tools, self.config["request_timeout_s"])
+                except ModelError as exc:
+                    self.calls.append(exc.usage)
+                    _model_attributes(attributes, exc.usage)
+                    attributes["error.type"] = exc.code
+                    if exc.retryable and self.transport["retries"] < variant["transport_retries"]:
+                        self.transport["retries"] += 1
+                        continue
+                    raise
+                self.calls.append(reply.usage)
+                roles = self.transport.setdefault("roles", {})
+                roles[role] = roles.get(role, 0) + 1
+                _model_attributes(attributes, reply.usage)
+                attributes["gen_ai.response.model"] = reply.served_model
+            return reply.message
+
+
+def _write_file(session, messages, tools, fragments):
+    """Ask until the model returns a file, serving read_spec calls; returns (source, raw content)."""
+    while True:
+        message = session.ask(messages, tools)
         if message.get("tool_calls"):
-            if not use_tools:
+            if not tools:
                 raise ModelError("unexpected_tool_calls")
-            _execute_tools(message, messages, fragments, trace, parent)
+            _execute_tools(message, messages, fragments, session.trace, session.parent)
             continue
-        source = _source(message.get("content"))
-        if variant["repair_attempts"] == 0:
-            return source, repairs
+        return _source(message.get("content")), message["content"]
+
+
+def _plan_and_build(session, variant, fragments):
+    """planner_workers: one planning call, parallel worker calls, then the parts joined into one file."""
+    spec = fragments["brief"] + _inline_spec(fragments)
+    reply = session.ask([{"role": "system", "content": PLANNER}, {"role": "user", "content": spec}], None, "planner")
+    try:
+        parts = _json_reply(reply.get("content"))["parts"]
+        if not isinstance(parts, list) or not 1 <= len(parts) <= 8:
+            raise ValueError("part count")
+        for part in parts:
+            _label(part["name"], "part name")
+            if (not isinstance(part["functions"], list) or not part["functions"]
+                    or not all(isinstance(f, str) and f.isidentifier() for f in part["functions"])
+                    or not isinstance(part["instructions"], str)):
+                raise ValueError("part shape")
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ModelError("invalid_plan") from exc
+    if len(session.calls) + len(parts) > variant["max_model_calls"]:
+        raise ModelError("plan_exceeds_call_limit")
+
+    def build(part):
+        brief = json.dumps({"name": part["name"], "functions": part["functions"],
+                            "instructions": part["instructions"][:4000]}, ensure_ascii=False)
+        messages = [{"role": "system", "content": WORKER},
+                    {"role": "user", "content": spec + "\n\nYour part:\n" + brief}]
+        return _source(session.ask(messages, None, "worker").get("content"))
+
+    with ThreadPoolExecutor(max_workers=variant["workers"]) as executor:
+        sources = list(executor.map(build, parts))
+    joined = "\n\n".join(f"# --- part {part['name']} ---\n{source}" for part, source in zip(parts, sources))
+    if len(joined.encode()) > MAX_CODE:
+        raise ModelError("missing_or_oversized_code")
+    return joined
+
+
+def _review(session, fragments, source, results):
+    """One evaluator call; returns (approved, issues)."""
+    passed = sum(results.values())
+    summary = f"Visible checks: {passed} of {len(results)} passed."
+    if passed < len(results):
+        summary += " Failing: " + ", ".join(case_id for case_id, ok in results.items() if not ok) + "."
+    content = (fragments["brief"] + _inline_spec(fragments) + "\n\n" + summary
+               + "\n\nCandidate file:\n```python\n" + source + "\n```")
+    reply = session.ask([{"role": "system", "content": EVALUATOR}, {"role": "user", "content": content}], None,
+                        "evaluator")
+    try:
+        verdict = _json_reply(reply.get("content"))
+        issues = [str(item)[:500] for item in verdict.get("issues", [])][:10]
+        return bool(verdict["approve"]), issues
+    except (KeyError, TypeError, ValueError, RecursionError):
+        session.trace.spans[-1]["attributes"]["profiler.evaluator_unparsed"] = True
+        return True, []
+
+
+def _generate(client, variant, config, fragments, visible, sandbox, trace, parent, calls, transport):
+    session = _Session(client, variant, config, trace, parent, calls, transport)
+    use_tools = variant["workflow"] == "tools"
+    names = [name for name in fragments if name != "brief"]
+    tools = [read_spec_tool(names, getattr(fragments, "descriptions", None))] if use_tools else None
+    prompt = fragments["brief"] if use_tools else fragments["brief"] + _inline_spec(fragments)
+    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
+    if variant["workflow"] == "planner_workers":
+        source = _plan_and_build(session, variant, fragments)
+        content = source
+    else:
+        source, content = _write_file(session, messages, tools, fragments)
+    repairs, rounds = 0, 0
+    if variant["repair_attempts"] == 0 and variant["evaluator_rounds"] == 0:
+        return source, repairs
+    while True:
         with trace.span("visible_tests", "visible_tests", parent) as check_span:
-            results, status = sandbox.evaluate(source, visible)
+            results, status, outputs = sandbox.evaluate(source, visible, with_outputs=True)
             if status == "sandbox_error":
                 raise SandboxError("the code sandbox stopped working during the run")
             check_span["attributes"]["profiler.checks_passed"] = sum(results.values())
-        if all(results.values()) or repairs == variant["repair_attempts"]:
+        if not all(results.values()) and repairs < variant["repair_attempts"]:
+            if not session.has_budget():
+                return source, repairs
+            repairs += 1
+            transport["repairs"] = repairs
+            follow_up = _repair_message(variant, results, status, outputs, visible)
+        elif rounds < variant["evaluator_rounds"] and session.has_budget():
+            rounds += 1
+            transport["reviews"] = rounds
+            try:
+                approved, issues = _review(session, fragments, source, results)
+            except ModelError as exc:
+                if exc.code == "model_call_limit":
+                    return source, repairs
+                raise
+            if approved or not issues:
+                return source, repairs
+            follow_up = ("A reviewer found these issues:\n" + "\n".join(f"- {issue}" for issue in issues)
+                         + "\nFix the ones that are real and return the complete corrected file.")
+        else:
             return source, repairs
-        if len(calls) == variant["max_model_calls"]:
-            return source, repairs
-        repairs += 1
-        transport["repairs"] = repairs
-        failures = ", ".join(case_id for case_id, passed in results.items() if not passed)
-        messages.extend((
-            {"role": "assistant", "content": message["content"]},
-            {"role": "user", "content": f"Visible checks failed ({failures}). Recheck the rules and return the complete corrected file."},
-        ))
-    if source is not None:
-        return source, repairs
-    raise ModelError("model_call_limit")
+        messages.extend(({"role": "assistant", "content": content}, {"role": "user", "content": follow_up}))
+        try:
+            source, content = _write_file(session, messages, tools, fragments)
+        except ModelError as exc:
+            if exc.code == "model_call_limit":
+                return source, repairs
+            raise
 
 
 def _token_cost(calls, pricing):
@@ -304,6 +493,7 @@ def _task(index, variant, config, fragments, visible, sandbox):
         "components_ms": {key: nanos / 1e6 for key, nanos in components.items()},
         "status": status, "model_calls": len(calls),
         "transport_retries": transport["retries"], "repairs": transport["repairs"],
+        "reviews": transport.get("reviews", 0), "calls_by_role": transport.get("roles", {}),
         "known_token_cost_usd": cost, "token_cost_complete": cost_complete,
         "reported_input_tokens": sum(item.input_tokens for item in calls if item),
         "reported_output_tokens": sum(item.output_tokens for item in calls if item),
@@ -363,6 +553,8 @@ def _summarize(variant, config, attempts, cases, elapsed_s):
             group["failed_checks"].append(case["id"])
     return {
         "id": variant["id"], "model": variant["model"], "workflow": variant["workflow"],
+        "repair_attempts": variant["repair_attempts"], "repair_feedback": variant["repair_feedback"],
+        "evaluator_rounds": variant["evaluator_rounds"],
         "runtime": variant["runtime"], "hardware": variant["hardware"], "concurrency": variant["concurrency"],
         "attempts": total, "accepted": accepted, "on_time_accepted": on_time, "critical_failures": critical,
         "p95_ms": tail["latency_ms"], "p95_trace_id": tail["trace_id"], "p95_components_ms": tail["components_ms"],
@@ -373,6 +565,7 @@ def _summarize(variant, config, attempts, cases, elapsed_s):
         "model_calls": sum(row["model_calls"] for row in attempts),
         "transport_retries": sum(row["transport_retries"] for row in attempts),
         "repairs": sum(row["repairs"] for row in attempts),
+        "reviews": sum(row.get("reviews", 0) for row in attempts),
     }
 
 

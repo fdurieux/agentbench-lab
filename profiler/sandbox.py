@@ -29,8 +29,8 @@ import runpy
 import sys
 
 inputs = json.load(sys.stdin)
-evaluate = runpy.run_path('/candidate.py')['evaluate']
-results = [evaluate(item) for item in inputs]
+namespace = runpy.run_path('/candidate.py')
+results = [namespace[entry](item) for entry, item in inputs]
 print(json.dumps(results, allow_nan=False))
 """
 
@@ -94,7 +94,7 @@ def evaluate(_):
     return results
 """
         expected = {"socket": True, "process": True, "host_fs": True, "env": True}
-        values, status, details = self._run(checks, [{}])
+        values, status, details = self._run(checks, [["evaluate", {}]])
         if status or values != [expected]:
             raise SandboxError(f"sandbox startup check failed ({status or 'isolation check'}). {details}")
 
@@ -142,10 +142,12 @@ def evaluate(_):
                     return None, "invalid_candidate_output", ""
                 return payload, None, ""
 
-    def evaluate(self, source, cases):
-        outputs, status, _ = self._run(source, [case["input"] for case in cases])
+    def evaluate(self, source, cases, with_outputs=False):
+        """Score cases; with_outputs also returns each case's output (None on an execution failure)."""
+        outputs, status, _ = self._run(source, [[case.get("entry", "evaluate"), case["input"]] for case in cases])
         if status:
-            return {case["id"]: False for case in cases}, status
+            failed = {case["id"]: False for case in cases}
+            return (failed, status, {}) if with_outputs else (failed, status)
         # Canonical JSON keeps False distinct from 0 and accepts key reorderings.
         matches = {}
         for case, output in zip(cases, outputs, strict=True):
@@ -156,4 +158,6 @@ def evaluate(_):
                 )
             except (ValueError, RecursionError):
                 matches[case["id"]] = False
+        if with_outputs:
+            return matches, None, {case["id"]: output for case, output in zip(cases, outputs, strict=True)}
         return matches, None
